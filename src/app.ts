@@ -31,6 +31,7 @@ import equipmentRoutes from './modules/equipment/equipment.routes.js';
 import siteDiaryRoutes from './modules/site-diary/site-diary.routes.js';
 import materialEstimateRoutes from './modules/material-estimates/materialEstimates.routes.js';
 import labourSimpleRoutes from './modules/labour-simple/labourSimple.routes.js';
+import backupRoutes from './modules/backup/backup.routes.js';
 
 const app = express();
 
@@ -70,6 +71,7 @@ app.use('/api/v1/equipment', equipmentRoutes);   // Phase 6: equipment register
 app.use('/api/v1/site-diary', siteDiaryRoutes);  // site engineer's daily report (DPR) and the manager's review
 app.use('/api/v1', materialEstimateRoutes);  // Material estimate section: /projects/:projectId/material-estimates
 app.use('/api/v1', labourSimpleRoutes);      // Labour section: /projects/:projectId/labour-simple/...
+app.use('/api/v1', backupRoutes);        // GET /projects/:id/backup (admins: ZIP, Excel or PDF)
 
 app.use(notFound);
 app.use(errorHandler);   // must be last

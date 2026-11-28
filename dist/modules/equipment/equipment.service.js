@@ -2,6 +2,9 @@ import { Prisma } from "../../generated/prisma/client.js";
 import { prisma } from "../../lib/prisma.js";
 import { HttpError } from "../../lib/error.js";
 import { requireCan, requirePermission } from "../../lib/projectAccess.js";
+import { deleteDrawingFile, drawingUrls, uploadDrawingFile } from "../../lib/cloudinary.js";
+import { detectFileType } from "../../lib/fileType.js";
+import { MAX_IMAGE_BYTES } from "../../middleware/uploadImage.js";
 import { dayKeyIn } from "../punches/punch.calc.js";
 import { CATEGORIES, checkMove, lastCondition, onSiteSince, rateOn, stockByPlace, totalOf, useByPlace, YARD, } from "./equipment.calc.js";
 const num = (v) => (v === null ? null : v.toNumber());
@@ -28,6 +31,9 @@ const itemSelect = {
     purchasedOn: true,
     retired: true,
     updatedAt: true,
+    billId: true,
+    billVersion: true,
+    billFormat: true,
     // Rate changes and one-off amounts: every hire figure below takes them into account
     hireChanges: { select: { kind: true, date: true, rate: true, amount: true, projectId: true } },
 };
@@ -62,6 +68,15 @@ const termsOf = (i) => ({
 });
 /** Our running number as people read it: 7 → "EQ-0007" */
 export const equipmentNo = (serialNo) => `EQ-${String(serialNo).padStart(4, "0")}`;
+// The bill: a link to open it, and whether it is a photo or a PDF (both empty when there is none)
+const kindOf = (format) => (format === "pdf" ? "pdf" : "image");
+const billOf = (b) => ({
+    billUrl: b.billId && b.billVersion !== null && b.billFormat
+        ? drawingUrls({ publicId: b.billId, version: b.billVersion, format: b.billFormat, kind: kindOf(b.billFormat) }).openUrl
+        : null,
+    billKind: b.billFormat ? kindOf(b.billFormat) : null,
+});
+const dropBill = (b) => b.billId && b.billFormat ? deleteDrawingFile(b.billId, kindOf(b.billFormat)).catch(() => { }) : Promise.resolve();
 const itemDto = (i) => ({
     id: i.id,
     serialNo: i.serialNo,
@@ -84,6 +99,7 @@ const itemDto = (i) => ({
     purchasedOn: i.purchasedOn ? ymd(i.purchasedOn) : null,
     retired: i.retired,
     updatedAt: i.updatedAt,
+    ...billOf(i),
 });
 async function projectNames(ids) {
     const list = [...new Set([...ids].filter(Boolean))];
@@ -104,7 +120,7 @@ const placesOf = (at, names) => ({
 export async function listEquipment(userId) {
     await requireCan(userId, "equipment.view");
     const [items, moves, projects] = await Promise.all([
-        prisma.equipment.findMany({ select: itemSelect, orderBy: [{ retired: "asc" }, { serialNo: "asc" }] }),
+        prisma.equipment.findMany({ where: { archivedAt: null }, select: itemSelect, orderBy: [{ retired: "asc" }, { serialNo: "asc" }] }),
         prisma.equipmentMove.findMany({ select: { ...moveSelect, equipmentId: true } }),
         prisma.project.findMany({ where: { status: "ONGOING" }, select: { id: true, title: true }, orderBy: { title: "asc" } }),
     ]);
@@ -118,6 +134,8 @@ export async function listEquipment(userId) {
         categories: CATEGORIES,
         projects,
         nextNumber: equipmentNo(nextNo),
+        // Archived items: counted nowhere; restore one, or delete it for good
+        archived: (await prisma.equipment.findMany({ where: { archivedAt: { not: null } }, select: { id: true, serialNo: true, name: true, unitCost: true, archivedAt: true }, orderBy: { archivedAt: "desc" } })).map(archivedDto),
         items: items.map((i) => {
             const at = stockByPlace(byItem.get(i.id) ?? []);
             return { ...itemDto(i), total: totalOf(at), ...placesOf(at, names) };
@@ -197,7 +215,7 @@ export async function projectEquipment(userId, projectId) {
     });
     const ids = touching.map((t) => t.equipmentId);
     const [items, moves] = await Promise.all([
-        prisma.equipment.findMany({ where: { id: { in: ids } }, select: itemSelect }),
+        prisma.equipment.findMany({ where: { id: { in: ids }, archivedAt: null }, select: itemSelect }),
         prisma.equipmentMove.findMany({ where: { equipmentId: { in: ids } }, select: { ...moveSelect, equipmentId: true } }),
     ]);
     const byItem = new Map();
@@ -221,9 +239,16 @@ export async function projectEquipment(userId, projectId) {
     });
     const now = rows.filter((r) => r.here > 0).sort((a, b) => a.name.localeCompare(b.name));
     const before = rows.filter((r) => r.here <= 0 && r.unitDays > 0).sort((a, b) => b.hireSoFar - a.hireSoFar);
+    const archived = await prisma.equipment.findMany({
+        where: { id: { in: ids }, archivedAt: { not: null } },
+        select: { id: true, serialNo: true, name: true, unitCost: true, archivedAt: true },
+        orderBy: { archivedAt: "desc" },
+    });
     return {
         categories: CATEGORIES,
         items: now,
+        /** Archived items that were at this site: counted nowhere until restored */
+        archived: archived.map(archivedDto),
         /** Here earlier, gone now: kept so their hire charges still add up on this project */
         earlier: before.map((r) => ({ id: r.id, name: r.name, unit: r.unit, category: r.category, unitDays: r.unitDays, hireSoFar: r.hireSoFar, hireThisMonth: r.hireThisMonth })),
         totals: {
@@ -252,7 +277,7 @@ export async function equipmentHireByProject(projectIds) {
         return out;
     const ids = touching.map((t) => t.equipmentId);
     const [items, moves] = await Promise.all([
-        prisma.equipment.findMany({ where: { id: { in: ids } }, select: itemSelect }),
+        prisma.equipment.findMany({ where: { id: { in: ids }, archivedAt: null }, select: itemSelect }),
         prisma.equipmentMove.findMany({ where: { equipmentId: { in: ids } }, select: { ...moveSelect, equipmentId: true } }),
     ]);
     const byItem = new Map();
@@ -274,7 +299,7 @@ export async function equipmentHeadline(projectId) {
         return { items: 0, hireThisMonth: 0 };
     const ids = touching.map((t) => t.equipmentId);
     const [items, moves] = await Promise.all([
-        prisma.equipment.findMany({ where: { id: { in: ids } }, select: itemSelect }),
+        prisma.equipment.findMany({ where: { id: { in: ids }, archivedAt: null }, select: itemSelect }),
         prisma.equipmentMove.findMany({ where: { equipmentId: { in: ids } }, select: { ...moveSelect, equipmentId: true } }),
     ]);
     const day = today();
@@ -343,12 +368,63 @@ export async function updateEquipment(userId, id, input) {
  * DELETE /equipment/:id: remove an item added by mistake, with its moves and hire changes (they cascade). Its hire
  * stops counting on every project. Items that are worn out or sold should be written off instead, to keep the history.
  */
+/** An archived item, as the Archived list shows it */
+const archivedDto = (a) => ({
+    id: a.id,
+    number: equipmentNo(a.serialNo),
+    name: a.name,
+    unitCost: a.unitCost?.toNumber() ?? null,
+    archivedAt: a.archivedAt,
+});
+/** POST /equipment/:id/archive and …/restore: an archived item is hidden and counted nowhere until restored */
+export async function archiveEquipment(userId, id, archive) {
+    await requireCan(userId, "equipment.manage");
+    const { count } = await prisma.equipment.updateMany({
+        where: { id, archivedAt: archive ? null : { not: null } },
+        data: { archivedAt: archive ? new Date() : null },
+    });
+    if (count === 0)
+        throw new HttpError(404, archive ? "That equipment is no longer there." : "That equipment isn't archived.");
+    return { ok: true };
+}
+/** DELETE /equipment/:id: for good, with its moves and hire changes; only an archived item */
 export async function deleteEquipment(userId, id) {
     await requireCan(userId, "equipment.manage");
-    const item = await prisma.equipment.findUnique({ where: { id }, select: { id: true } });
+    const item = await prisma.equipment.findUnique({ where: { id }, select: { id: true, billId: true, billFormat: true, archivedAt: true } });
     if (!item)
         throw new HttpError(404, "That equipment was already deleted.");
+    if (!item.archivedAt)
+        throw new HttpError(409, "Archive the equipment first; only archived equipment can be deleted.");
     await prisma.equipment.delete({ where: { id } });
+    await dropBill(item); // the file goes once the row is surely gone
+    return { ok: true };
+}
+/** PUT /equipment/:id/bill: attach the item's bill (a photo or PDF); a new one replaces the old */
+export async function setEquipmentBill(userId, id, file) {
+    await requireCan(userId, "equipment.manage");
+    if (!file)
+        throw new HttpError(400, "Choose the bill: a photo (JPG, PNG) or a PDF.");
+    const before = await prisma.equipment.findUnique({ where: { id }, select: { id: true, billId: true, billFormat: true } });
+    if (!before)
+        throw new HttpError(404, "That equipment is no longer there.");
+    const detected = detectFileType(file.buffer);
+    if (!detected || detected.kind === "cad")
+        throw new HttpError(415, "The bill can be a photo (JPG, PNG, WebP) or a PDF.");
+    if (detected.kind === "image" && file.size > MAX_IMAGE_BYTES)
+        throw new HttpError(413, "Photos can be up to 10 MB.");
+    const stored = await uploadDrawingFile(file.buffer, detected);
+    await prisma.equipment.update({ where: { id }, data: { billId: stored.publicId, billVersion: stored.version, billFormat: stored.format } });
+    await dropBill(before); // the old bill, if there was one
+    return billOf({ billId: stored.publicId, billVersion: stored.version, billFormat: stored.format });
+}
+/** DELETE /equipment/:id/bill: take the bill off */
+export async function removeEquipmentBill(userId, id) {
+    await requireCan(userId, "equipment.manage");
+    const before = await prisma.equipment.findUnique({ where: { id }, select: { id: true, billId: true, billFormat: true } });
+    if (!before)
+        throw new HttpError(404, "That equipment is no longer there.");
+    await prisma.equipment.update({ where: { id }, data: { billId: null, billVersion: null, billFormat: null } });
+    await dropBill(before);
     return { ok: true };
 }
 /** POST /equipment/:id/moves: bring more in, move between places, or write some off */
@@ -362,9 +438,11 @@ export async function addMove(userId, id, input) {
         date: input.date,
     };
     const saved = await prisma.$transaction(async (tx) => {
-        const item = await tx.equipment.findUnique({ where: { id }, select: { name: true, unit: true } });
+        const item = await tx.equipment.findUnique({ where: { id }, select: { name: true, unit: true, archivedAt: true } });
         if (!item)
             throw new HttpError(404, "Equipment not found");
+        if (item.archivedAt)
+            throw new HttpError(409, "This equipment is archived. Restore it first.");
         await assertProject(tx, move.from);
         await assertProject(tx, move.to);
         const moves = (await tx.equipmentMove.findMany({ where: { equipmentId: id }, select: moveSelect })).map(toMove);
@@ -416,9 +494,11 @@ export async function addHireChange(userId, id, input) {
     await requireCan(userId, "equipment.manage");
     if (input.date > today())
         throw new HttpError(400, "The date can't be in the future.");
-    const item = await prisma.equipment.findUnique({ where: { id }, select: { ownership: true } });
+    const item = await prisma.equipment.findUnique({ where: { id }, select: { ownership: true, archivedAt: true } });
     if (!item)
         throw new HttpError(404, "Equipment not found");
+    if (item.archivedAt)
+        throw new HttpError(409, "This equipment is archived. Restore it first.");
     if (item.ownership !== "hired")
         throw new HttpError(400, "Only hired equipment has a hire rate to change.");
     if (input.kind === "amount")
@@ -457,7 +537,7 @@ export async function equipmentSpendByProject(projectIds) {
         return out;
     const ids = touching.map((t) => t.equipmentId);
     const [items, moves] = await Promise.all([
-        prisma.equipment.findMany({ where: { id: { in: ids } }, select: itemSelect }),
+        prisma.equipment.findMany({ where: { id: { in: ids }, archivedAt: null }, select: itemSelect }),
         prisma.equipmentMove.findMany({ where: { equipmentId: { in: ids } }, select: { ...moveSelect, equipmentId: true } }),
     ]);
     const byItem = new Map();

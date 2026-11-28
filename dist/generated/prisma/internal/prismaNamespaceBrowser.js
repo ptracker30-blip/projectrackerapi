@@ -90,7 +90,8 @@ export const ModelName = {
     SiteReportTeam: 'SiteReportTeam',
     SiteReportArrival: 'SiteReportArrival',
     SiteReportPhoto: 'SiteReportPhoto',
-    LabourQuote: 'LabourQuote'
+    LabourQuote: 'LabourQuote',
+    ProjectPin: 'ProjectPin'
 };
 /*
  * Enums
@@ -138,6 +139,8 @@ export const PasswordResetScalarFieldEnum = {
 };
 export const ProjectScalarFieldEnum = {
     id: 'id',
+    serialNo: 'serialNo',
+    number: 'number',
     title: 'title',
     firmName: 'firmName',
     status: 'status',
@@ -330,9 +333,9 @@ export const MaterialPurchaseScalarFieldEnum = {
     billId: 'billId',
     billVersion: 'billVersion',
     billFormat: 'billFormat',
+    archivedAt: 'archivedAt',
     addedById: 'addedById',
-    createdAt: 'createdAt',
-    archivedAt: 'archivedAt'
+    createdAt: 'createdAt'
 };
 export const MaterialTopUpScalarFieldEnum = {
     id: 'id',
@@ -646,6 +649,10 @@ export const EquipmentScalarFieldEnum = {
     serviceDue: 'serviceDue',
     notes: 'notes',
     retired: 'retired',
+    billId: 'billId',
+    billVersion: 'billVersion',
+    billFormat: 'billFormat',
+    archivedAt: 'archivedAt',
     addedById: 'addedById',
     createdAt: 'createdAt',
     updatedAt: 'updatedAt'
@@ -687,6 +694,7 @@ export const ExpenseScalarFieldEnum = {
     billVersion: 'billVersion',
     billFormat: 'billFormat',
     addedById: 'addedById',
+    archivedAt: 'archivedAt',
     createdAt: 'createdAt'
 };
 export const ContractorPaymentScalarFieldEnum = {
@@ -717,6 +725,9 @@ export const LabourBillScalarFieldEnum = {
     amount: 'amount',
     note: 'note',
     addedBy: 'addedBy',
+    fileId: 'fileId',
+    fileVersion: 'fileVersion',
+    fileFormat: 'fileFormat',
     archivedAt: 'archivedAt',
     createdAt: 'createdAt'
 };
@@ -799,6 +810,11 @@ export const LabourQuoteScalarFieldEnum = {
     name: 'name',
     rate: 'rate',
     unit: 'unit',
+    createdAt: 'createdAt'
+};
+export const ProjectPinScalarFieldEnum = {
+    userId: 'userId',
+    projectId: 'projectId',
     createdAt: 'createdAt'
 };
 export const SortOrder = {

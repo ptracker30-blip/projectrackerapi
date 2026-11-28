@@ -1,8 +1,9 @@
 import { Router } from "express";
 import { requireAuth } from "../../middleware/auth.js";
 import { validate } from "../../middleware/validate.js";
+import { uploadSingleFile } from "../../middleware/uploadImage.js";
 import { createEquipmentSchema, hireChangeSchema, moveSchema, updateEquipmentSchema } from "./equipment.schema.js";
-import { addHireChange, addMove, createEquipment, deleteEquipment, getEquipment, listEquipment, removeHireChange, undoMove, updateEquipment } from "./equipment.service.js";
+import { addHireChange, addMove, archiveEquipment, createEquipment, deleteEquipment, getEquipment, listEquipment, removeEquipmentBill, removeHireChange, setEquipmentBill, undoMove, updateEquipment, } from "./equipment.service.js";
 const router = Router();
 router.use(requireAuth);
 router.get("/", async (req, res) => {
@@ -16,6 +17,20 @@ router.get("/:id", async (req, res) => {
 });
 router.patch("/:id", validate(updateEquipmentSchema), async (req, res) => {
     res.json(await updateEquipment(req.user.sub, req.params.id, req.body));
+});
+// Archive first (hidden, counted nowhere); only archived items can be deleted
+router.post("/:id/archive", async (req, res) => {
+    res.json(await archiveEquipment(req.user.sub, req.params.id, true));
+});
+router.post("/:id/restore", async (req, res) => {
+    res.json(await archiveEquipment(req.user.sub, req.params.id, false));
+});
+// The item's bill: a photo or PDF in the form field "file"
+router.put("/:id/bill", uploadSingleFile, async (req, res) => {
+    res.json(await setEquipmentBill(req.user.sub, req.params.id, req.file));
+});
+router.delete("/:id/bill", async (req, res) => {
+    res.json(await removeEquipmentBill(req.user.sub, req.params.id));
 });
 router.delete("/:id", async (req, res) => {
     res.json(await deleteEquipment(req.user.sub, req.params.id));
